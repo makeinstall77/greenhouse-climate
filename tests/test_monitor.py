@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from greenhouse_climate.governor import TickResult
 from greenhouse_climate.monitor import (
+    KEY_AIR,
     KEY_COLD,
     KEY_FLOOR,
     KEY_WRITE_HVAC,
@@ -54,7 +55,7 @@ class FakeCycler:
 
 def _tick(
     *,
-    air_c: float = 22.0,
+    air_c: float | None = 22.0,
     degraded: list[str] | None = None,
     mode: str = "hold",
 ) -> TickResult:
@@ -77,13 +78,18 @@ def _tick(
 def _mon(
     after: float = 1800.0,
     *,
+    air_after: float = 3600.0,
     cycler: FakeCycler | None = None,
 ) -> tuple[AlertMonitor, FakeNotifier, ControlState, FakeCycler]:
     notifier = FakeNotifier()
     cycler = cycler or FakeCycler()
     mon = AlertMonitor(
         notifier,
-        MonitorParams(alert_after_s=after, deadband_c=0.5),
+        MonitorParams(
+            alert_after_s=after,
+            air_alert_after_s=air_after,
+            deadband_c=0.5,
+        ),
         power_cycler=cycler,
     )
     state = ControlState(enabled=True, target_c=22.0)
@@ -279,3 +285,47 @@ def test_panel_link_empty_entity_noop():
     mon.evaluate(state, now=1_000.0)
     mon.evaluate(state, now=1_010.0)
     assert notifier.messages == []
+
+
+def test_air_sensor_under_hour_no_alert():
+    mon, notifier, state, cycler = _mon()
+    t0 = 1_000.0
+    tick = _tick(air_c=None, degraded=["air"])
+    mon.evaluate(state, tick, now=t0, reboot=_reboot())
+    mon.evaluate(state, tick, now=t0 + 3599, reboot=_reboot())
+    assert notifier.messages == []
+    assert cycler.calls == 0
+    assert KEY_AIR in state.alert_fault_since
+
+
+def test_air_sensor_hour_alerts_and_reboots():
+    mon, notifier, state, cycler = _mon()
+    t0 = 1_000.0
+    tick = _tick(air_c=None, degraded=["air"])
+    mon.evaluate(state, tick, now=t0, reboot=_reboot())
+    mon.evaluate(state, tick, now=t0 + 3600, reboot=_reboot())
+    assert len(notifier.messages) == 1
+    assert notifier.messages[0]["event"] == "air_down"
+    assert "датчик воздуха недоступен" in notifier.messages[0]["text"]
+    assert "запрошен reboot" in notifier.messages[0]["text"]
+    assert cycler.calls == 1
+    mon.evaluate(state, _tick(air_c=22.0), now=t0 + 3700, reboot=_reboot())
+    assert notifier.messages[1]["event"] == "air_up"
+    assert KEY_AIR not in state.alert_sent
+
+
+def test_air_uses_longer_threshold_than_floor():
+    """Air stays quiet at 30 min; floor would already fire."""
+    mon, notifier, state, cycler = _mon()
+    t0 = 1_000.0
+    mon.evaluate(
+        state, _tick(air_c=None, degraded=["air"]), now=t0, reboot=_reboot()
+    )
+    mon.evaluate(
+        state,
+        _tick(air_c=None, degraded=["air"]),
+        now=t0 + 1800,
+        reboot=_reboot(),
+    )
+    assert notifier.messages == []
+    assert cycler.calls == 0

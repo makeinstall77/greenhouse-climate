@@ -18,7 +18,8 @@ log = logging.getLogger("greenhouse_climate.monitor")
 KEY_FLOOR = "floor"
 KEY_WRITE_HVAC = "write_hvac"
 KEY_COLD = "cold"
-REBOOT_KEYS = frozenset({KEY_FLOOR, KEY_WRITE_HVAC})
+KEY_AIR = "air"
+REBOOT_KEYS = frozenset({KEY_FLOOR, KEY_WRITE_HVAC, KEY_AIR})
 
 TextFn = Callable[[str], str]
 
@@ -36,6 +37,7 @@ class NullPowerCycler:
 @dataclass(frozen=True)
 class MonitorParams:
     alert_after_s: float = 1800.0
+    air_alert_after_s: float = 3600.0
     deadband_c: float = 0.5
 
 
@@ -75,11 +77,26 @@ class AlertMonitor:
         reboot = reboot or RebootParams()
         if not state.enabled:
             # Drop timers while disabled so re-enable starts a fresh window.
-            for key in (KEY_FLOOR, KEY_WRITE_HVAC, KEY_COLD):
+            for key in (KEY_FLOOR, KEY_WRITE_HVAC, KEY_COLD, KEY_AIR):
                 self._clear_quiet(state, key)
             return
 
         degraded = set(result.degraded or [])
+        self._track(
+            state,
+            KEY_AIR,
+            bad="air" in degraded,
+            now=now,
+            after_s=self.params.air_alert_after_s,
+            down_text=lambda dur: (
+                f"🔴 greenhouse: датчик воздуха недоступен {dur}"
+            ),
+            up_text="🟢 greenhouse: датчик воздуха снова доступен",
+            event="air_down",
+            up_event="air_up",
+            detail=result,
+            reboot=reboot,
+        )
         self._track(
             state,
             KEY_FLOOR,
@@ -159,16 +176,18 @@ class AlertMonitor:
         up_event: str,
         detail: TickResult,
         reboot: RebootParams,
+        after_s: Optional[float] = None,
     ) -> None:
         since_map = state.alert_fault_since
         sent_map = state.alert_sent
+        threshold = self.params.alert_after_s if after_s is None else after_s
 
         if bad:
             if key not in since_map:
                 since_map[key] = now
             since = since_map[key]
             elapsed = now - since
-            if elapsed >= self.params.alert_after_s and not sent_map.get(key):
+            if elapsed >= threshold and not sent_map.get(key):
                 dur = _fmt_duration(elapsed)
                 text = down_text(dur) if callable(down_text) else down_text
                 reboot_note = ""
