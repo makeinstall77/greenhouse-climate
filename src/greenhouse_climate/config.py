@@ -91,9 +91,15 @@ class Settings:
     delta_refresh_s: float
     delta_ema_alpha: float
     delta_steady_tol_c: float
+    delta_min_c: float
+    delta_max_c: float
+    delta_air_band_c: float
+    falling_hold_band_c: float
+    overshoot_cool_c: float
     dry_run: bool
     notifier_url: str
     alert_after_s: float
+    air_alert_after_s: float
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -142,17 +148,18 @@ class Settings:
             ),
             helper_reboot_cooldown=os.environ.get(
                 "HELPER_REBOOT_COOLDOWN",
-                "input_number.greenhouse_thermostat_reboot_cooldown_min",
+                "input_number.thermostat_reboot_cooldown",
             ),
             helper_reboot_max=os.environ.get(
                 "HELPER_REBOOT_MAX",
-                "input_number.greenhouse_thermostat_reboot_max_per_day",
+                "input_number.thermostat_reboot_max_per_day",
             ),
             reboot_entity=os.environ.get(
-                "REBOOT_ENTITY", "button.panel_ssr_thermostat_reboot"
+                "REBOOT_ENTITY", "button.prikhozhaia_panel_ssr_thermostat_reboot"
             ),
             panel_link_entity=os.environ.get(
-                "PANEL_LINK_ENTITY", "switch.panel_ssr_thermostat_power"
+                "PANEL_LINK_ENTITY",
+                "switch.prikhozhaia_panel_ssr_thermostat_power",
             ),
             panel_link_after_s=_f("PANEL_LINK_AFTER_S", 300.0),
             deadband_c=_f("DEADBAND_C", 0.5),
@@ -175,9 +182,15 @@ class Settings:
             delta_refresh_s=_f("DELTA_REFRESH_S", 1800.0),
             delta_ema_alpha=_f("DELTA_EMA_ALPHA", 0.2),
             delta_steady_tol_c=_f("DELTA_STEADY_TOL_C", 1.0),
+            delta_min_c=_f("DELTA_MIN_C", 1.5),
+            delta_max_c=_f("DELTA_MAX_C", 8.0),
+            delta_air_band_c=_f("DELTA_AIR_BAND_C", 1.5),
+            falling_hold_band_c=_f("FALLING_HOLD_BAND_C", 1.5),
+            overshoot_cool_c=_f("OVERSHOOT_COOL_C", 2.0),
             dry_run=_b("DRY_RUN", False),
             notifier_url=os.environ.get(
                 "NOTIFIER_URL", "http://172.16.10.120:5000/send"
             ),
             alert_after_s=_f("ALERT_AFTER_S", 1800.0),
+            air_alert_after_s=_f("AIR_ALERT_AFTER_S", 3600.0),
         )

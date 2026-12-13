@@ -224,11 +224,11 @@ def test_falling_blocks_cool_and_keeps_setpoint():
 
 
 def test_falling_hysteresis_stops_cool_hold_setpoint_chatter():
-    """Near -trend_fall_c, without hysteresis cool(34)↔hold(35) at floor_max."""
-    floor = FakeFloor(current=34.5, setpoint=35.0)
-    air = FakeAir(27.8)
+    """Near target + near -trend_fall_c: hysteresis avoids cool↔hold SP chatter."""
+    floor = FakeFloor(current=28.5, setpoint=29.0)
+    air = FakeAir(25.4)
     history = FakeHistory()
-    delta_model = DeltaModel(history, refresh_s=1e9, default_delta_c=10.0)
+    delta_model = DeltaModel(history, refresh_s=1e9, default_delta_c=4.0)
     gov = SetpointGovernor(
         air,
         floor,
@@ -243,37 +243,37 @@ def test_falling_hysteresis_stops_cool_hold_setpoint_chatter():
             trend_window_s=1200.0,
             trend_fall_c=0.1,
             trend_fall_exit_c=0.15,
+            falling_hold_band_c=1.5,
         ),
     )
-    state = ControlState(enabled=True, target_c=25.0, delta_c=10.0)
+    state = ControlState(enabled=True, target_c=25.0, delta_c=4.0)
     t0 = 1_000_000.0
-    # Slow fall ~0.12 °C/h — enters falling; then flat near zero would
-    # previously exit and cool 35→34 every few minutes.
-    state.air_history = [[t0 - 1200.0, 27.8 + 0.04], [t0 - 600.0, 27.8 + 0.02]]
-    state.last_air_c = 27.8 + 0.02
+    # Slow fall ~0.12 °C/h within hold band — enters falling hold.
+    state.air_history = [[t0 - 1200.0, 25.4 + 0.04], [t0 - 600.0, 25.4 + 0.02]]
+    state.last_air_c = 25.4 + 0.02
     state.last_air_at = t0 - 600.0
     state.falling_guess = False
     now = t0
     result = gov.tick(state, now=now)
     assert result.falling_guess is True
     assert result.mode == "hold"
-    assert floor.setpoint == 35.0
+    assert floor.setpoint == 29.0
     # Near-flat rate (~0 °C/h): still falling until exit threshold.
-    air.value = 27.8
-    state.air_history = [[now - 1200.0, 27.8], [now - 600.0, 27.8]]
+    air.value = 25.4
+    state.air_history = [[now - 1200.0, 25.4], [now - 600.0, 25.4]]
     now += 90
     result = gov.tick(state, now=now)
     assert result.falling_guess is True
     assert result.mode == "hold"
     assert floor.writes == []
-    assert floor.setpoint == 35.0
+    assert floor.setpoint == 29.0
 
 
 def test_small_setpoint_flip_respects_min_write_interval():
-    """1 °C cool↔hold at clamp must not bypass min_write_interval."""
-    floor = FakeFloor(current=34.5, setpoint=35.0)
+    """Mild cool near target must not bypass min_write_interval for 1 °C step."""
+    floor = FakeFloor(current=28.5, setpoint=29.0)
     gov, state, _ = _gov(
-        air=28.0, floor=34.5, sp=35.0, day=False, delta=10.0, target=25.0, floor_dev=floor
+        air=25.6, floor=28.5, sp=29.0, day=False, delta=4.0, target=25.0, floor_dev=floor
     )
     # Force params with real interval (helper uses 0).
     gov.params = GovernorParams(
@@ -284,14 +284,45 @@ def test_small_setpoint_flip_respects_min_write_interval():
         trend_min_s=120.0,
         trend_window_s=1200.0,
         trend_fall_c=0.1,
+        overshoot_cool_c=2.0,
     )
     state.last_write_at = 1_000.0
-    state.last_setpoint_c = 35.0
-    # Not falling → cool wants ~34; within interval after a write.
+    state.last_setpoint_c = 29.0
+    # err=0.6 < overshoot → mild cool wants 25+4-1=28; within interval.
     result = gov.tick(state, now=1_090.0)
     assert result.mode == "cool"
-    assert result.desired_c == 34.0
+    assert result.desired_c == 28.0
     assert floor.writes == []
+
+
+def test_overshoot_cools_despite_falling():
+    """Sun/open-door: air 30 falling but far above target → cool, do not hold SP."""
+    gov, state, floor = _gov(
+        air=30.0, floor=33.5, sp=35.0, day=True, delta=4.0, target=24.0
+    )
+    state.last_air_c = 30.3
+    state.last_air_at = 1_000.0
+    result = gov.tick(state, now=1_200.0)
+    assert result.falling_guess is True
+    assert result.mode == "cool"
+    assert floor.writes
+    assert floor.writes[-1] < 35.0
+    # Overshoot path sheds toward ~target, not target+Δ.
+    assert result.desired_c is not None
+    assert result.desired_c <= 24.0
+
+
+def test_poisoned_delta_does_not_keep_floor_max_when_hot():
+    """Even with stale Δ=12, overshoot cool must not command FLOOR_MAX."""
+    gov, state, floor = _gov(
+        air=29.9, floor=33.5, sp=35.0, day=True, delta=12.0, target=24.0
+    )
+    result = gov.tick(state, now=1_000.0)
+    assert result.mode == "cool"
+    assert result.desired_c is not None
+    assert result.desired_c < 30.0
+    assert floor.writes
+    assert floor.writes[-1] < 35.0
 
 
 def test_slow_overnight_fall_does_not_lower_setpoint():
@@ -490,18 +521,31 @@ def test_sun_failure_assumes_night_boost():
     assert floor.writes
 
 
-def test_estimate_delta_prefers_night_steady():
+def test_estimate_delta_prefers_night_near_target_unsaturated():
     samples = [
-        TempPairSample(1, 20.0, 24.0, 24.0, False),
-        TempPairSample(2, 20.0, 24.5, 24.0, False),
-        TempPairSample(3, 20.0, 24.0, 24.0, False),
-        TempPairSample(4, 20.0, 24.2, 24.0, False),
-        TempPairSample(5, 20.0, 24.1, 24.0, False),
-        TempPairSample(6, 28.0, 26.0, 30.0, True),
-        TempPairSample(7, 30.0, 26.0, 30.0, True),
+        TempPairSample(1, 24.0, 28.0, 28.0, False),
+        TempPairSample(2, 24.2, 28.5, 28.0, False),
+        TempPairSample(3, 23.8, 28.0, 28.0, False),
+        TempPairSample(4, 24.1, 28.2, 28.0, False),
+        TempPairSample(5, 24.0, 28.1, 28.0, False),
+        # Day / saturated clamp must not dominate.
+        TempPairSample(6, 28.0, 34.0, 35.0, True),
+        TempPairSample(7, 22.0, 34.5, 35.0, False),
+        TempPairSample(8, 22.2, 34.0, 35.0, False),
+        TempPairSample(9, 22.1, 34.2, 35.0, False),
+        TempPairSample(10, 22.0, 34.1, 35.0, False),
+        TempPairSample(11, 22.3, 34.0, 35.0, False),
     ]
-    est = estimate_delta(samples)
+    est = estimate_delta(samples, target_c=24.0, floor_max_c=35.0)
     assert est is not None
     mean, n = est
     assert n >= 5
     assert 3.5 < mean < 5.0
+
+
+def test_estimate_delta_rejects_clamp_only_nights():
+    """Winter: floor stuck at max, air below target → no learnable Δ."""
+    samples = [
+        TempPairSample(i, 22.0, 34.0, 35.0, False) for i in range(20)
+    ]
+    assert estimate_delta(samples, target_c=24.0, floor_max_c=35.0) is None

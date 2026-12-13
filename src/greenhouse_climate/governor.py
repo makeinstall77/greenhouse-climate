@@ -40,6 +40,11 @@ class GovernorParams:
     trend_window_s: float = 1200.0
     trend_min_s: float = 600.0
     trend_max_s: float = 7200.0
+    # falling_guess may hold SP only while air is within target + this band.
+    # Far above (sun / open door) must cool even if air is dropping.
+    falling_hold_band_c: float = 1.5
+    # Air this far above target → shed night-Δ; cool toward ~target, not target+Δ.
+    overshoot_cool_c: float = 2.0
 
 
 @dataclass
@@ -157,9 +162,14 @@ class SetpointGovernor:
         target = state.target_c
         err = air_c - target
         db = self.params.deadband_c
+        # Dusk inertia hold: only near the air target. Solar overload / open door
+        # (air still several °C high while dropping) must be allowed to cool.
+        falling_hold = (
+            falling_guess and err <= self.params.falling_hold_band_c
+        )
         apply_solar = self._should_apply_solar(
             solar_guess=solar_guess,
-            falling_guess=falling_guess,
+            falling_guess=falling_hold,
             likely_sun=likely_sun,
             air_c=air_c,
             target=target,
@@ -171,12 +181,17 @@ class SetpointGovernor:
             desired = target + delta_c + self.params.margin_c
             desired = max(desired, floor_c + boost * 0.5)
         elif err > db:
-            if falling_guess:
+            if falling_hold:
                 mode = "hold"
                 desired = target + delta_c
             else:
                 mode = "cool"
-                desired = target + delta_c - self.params.margin_c
+                if err >= self.params.overshoot_cool_c:
+                    # Far above target: night Δ is irrelevant; shed floor heat.
+                    desired = target + min(delta_c, self.params.margin_c) - self.params.margin_c
+                    desired = min(desired, floor_c - self.params.setpoint_step_c)
+                else:
+                    desired = target + delta_c - self.params.margin_c
                 if apply_solar:
                     desired -= self.params.solar_offset_c
         else:
@@ -187,9 +202,8 @@ class SetpointGovernor:
             elif abs(floor_c - desired) <= self.params.deadband_c + 0.5:
                 desired = floor_c
 
-        # While air is falling, never lower the floor setpoint (hold/cool/solar).
-        # Heat may still raise it. Daytime cool resumes once the fall stops.
-        if falling_guess and setpoint_c is not None:
+        # Near-target falling: never lower floor SP (dusk inertia). Heat may raise.
+        if falling_hold and setpoint_c is not None:
             desired = max(desired, setpoint_c)
 
         desired = self._quantize(self._clamp(desired))
@@ -202,9 +216,9 @@ class SetpointGovernor:
             state.degraded = list(degraded)
 
         write_value = self._rate_limited(setpoint_c, desired)
-        # Extra guard: never commit a lower setpoint while falling.
+        # Extra guard: never commit a lower setpoint while near-target falling.
         if (
-            falling_guess
+            falling_hold
             and write_value is not None
             and setpoint_c is not None
             and write_value < setpoint_c - 1e-6
@@ -219,7 +233,7 @@ class SetpointGovernor:
                 written = True
                 log.info(
                     "setpoint %.1f -> %.1f (°C) mode=%s air=%.1f floor=%.1f "
-                    "delta=%.1f solar=%s falling=%s likely_sun=%s",
+                    "delta=%.1f solar=%s falling=%s falling_hold=%s likely_sun=%s",
                     setpoint_c if setpoint_c is not None else float("nan"),
                     write_value,
                     mode,
@@ -228,6 +242,7 @@ class SetpointGovernor:
                     delta_c,
                     solar_guess,
                     falling_guess,
+                    falling_hold,
                     likely_sun,
                 )
             except Exception as exc:

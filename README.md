@@ -10,14 +10,15 @@
 ## Behaviour
 
 1. Читает воздух (`AIR_ENTITY`), пол (`FLOOR_CLIMATE_ENTITY`), день/ночь (`SUN_ENTITY`), опционально погоду (`WEATHER_ENTITY`, Met.no).
-2. Учит Δ = floor − air из HA history (ночь + установившийся режим), EMA в `state.json`.
+2. Учит Δ = floor − air из HA history **только** ночью, в steady, при воздухе около цели и уставке **не** у `FLOOR_MAX` (иначе зимний clamp раздувает Δ). Cap `[DELTA_MIN_C, DELTA_MAX_C]`; нет валидных сэмплов → decay к `DEFAULT_DELTA_C`.
 3. Если control enabled — пишет setpoint пола к `air_target + Δ` (± margin), с rate-limit.
-4. **Тренд воздуха приоритетен** (°C/ч за `TREND_WINDOW_S`, по умолчанию 20 мин): при падении **никогда** не снижает уставку пола (`falling_guess`); при росте без нагрева пола снижает на `SOLAR_OFFSET_C` (`solar_guess`).
-5. Sun + weather — вторичный early hint (`likely_sun`); при конфликте с трендом побеждает тренд (ночное падение / открытое окно / ошибка прогноза).
+4. **Тренд воздуха**: `falling_guess` удерживает уставку **только** пока воздух ≤ `target + FALLING_HOLD_BAND_C` (стык день→ночь / инерция пола). Сильный перегрев (солнце, открытая дверь) всегда в `cool`, даже если воздух падает. При `err ≥ OVERSHOOT_COOL_C` ночной Δ отбрасывается — пол режется к ~цели.
+5. Sun + weather — вторичный early hint (`likely_sun`); при конфликте с трендом побеждает тренд (ночное падение у цели).
 6. Недоступность air/floor/sun/weather/записи → `degraded` / warning, tick не падает.
 7. Мониторинг (в том же loop): floor недоступен / write|hvac / воздух ниже цели — после **30 мин** непрерывного отказа шлёт в tg-notifier (`NOTIFIER_URL`), при восстановлении — «ок». Краткие обрывы связи не алертят.
-8. При floor/write_hvac алерте — опциональный **autoreboot** термостата через ESPHome `button.panel_ssr_thermostat_reboot` (knobs в HA helpers).
-9. UI: HA helpers + Lovelace card. HTTP `/v1/control` — для будущего TG-бота.
+8. Датчик воздуха недоступен **≥1 ч** (`AIR_ALERT_AFTER_S`) → алерт + **autoreboot** тем же реле, что термостат.
+9. При floor/write_hvac алерте — опциональный **autoreboot** термостата через ESPHome button (knobs в HA helpers).
+10. UI: HA helpers + Lovelace card. HTTP `/v1/control` — для будущего TG-бота.
 
 ## API
 

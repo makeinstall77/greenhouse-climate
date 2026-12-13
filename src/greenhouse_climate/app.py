@@ -71,6 +71,10 @@ class Controller:
             ema_alpha=settings.delta_ema_alpha,
             steady_tol_c=settings.delta_steady_tol_c,
             default_delta_c=settings.default_delta_c,
+            min_delta_c=settings.delta_min_c,
+            max_delta_c=settings.delta_max_c,
+            air_band_c=settings.delta_air_band_c,
+            floor_max_c=settings.floor_max_c,
         )
         self.governor = SetpointGovernor(
             self.air,
@@ -92,6 +96,8 @@ class Controller:
                 trend_window_s=settings.trend_window_s,
                 trend_min_s=settings.trend_min_s,
                 trend_max_s=settings.trend_max_s,
+                falling_hold_band_c=settings.falling_hold_band_c,
+                overshoot_cool_c=settings.overshoot_cool_c,
             ),
             solar_hint=self.solar_hint,
         )
@@ -105,6 +111,7 @@ class Controller:
             notifier,
             MonitorParams(
                 alert_after_s=settings.alert_after_s,
+                air_alert_after_s=settings.air_alert_after_s,
                 deadband_c=settings.deadband_c,
             ),
             power_cycler=self.power_cycler,
