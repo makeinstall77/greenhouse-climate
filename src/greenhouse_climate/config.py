@@ -69,8 +69,11 @@ class Settings:
     helper_reboot_cooldown: str
     helper_reboot_max: str
     reboot_entity: str
+    power_entity: str
     panel_link_entity: str
     panel_link_after_s: float
+    overheat_c: float
+    unavail_cut_after_s: float
 
     deadband_c: float
     floor_min_c: float
@@ -157,11 +160,20 @@ class Settings:
             reboot_entity=os.environ.get(
                 "REBOOT_ENTITY", "button.prikhozhaia_panel_ssr_thermostat_reboot"
             ),
+            power_entity=os.environ.get(
+                "POWER_ENTITY",
+                os.environ.get(
+                    "PANEL_LINK_ENTITY",
+                    "switch.prikhozhaia_panel_ssr_thermostat_power",
+                ),
+            ),
             panel_link_entity=os.environ.get(
                 "PANEL_LINK_ENTITY",
                 "switch.prikhozhaia_panel_ssr_thermostat_power",
             ),
             panel_link_after_s=_f("PANEL_LINK_AFTER_S", 300.0),
+            overheat_c=_f("OVERHEAT_C", _f("FLOOR_MAX_C", 35.0)),
+            unavail_cut_after_s=_f("UNAVAIL_CUT_AFTER_S", 3600.0),
             deadband_c=_f("DEADBAND_C", 0.5),
             floor_min_c=_f("FLOOR_MIN_C", 15.0),
             floor_max_c=_f("FLOOR_MAX_C", 35.0),

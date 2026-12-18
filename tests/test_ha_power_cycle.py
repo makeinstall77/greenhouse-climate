@@ -21,6 +21,7 @@ class FakeHa:
 
 def test_null_cycler():
     assert NullPowerCycler().reboot() is False
+    assert NullPowerCycler().set_power(False) is False
     assert make_power_cycler(FakeHa(), "").reboot() is False
     assert make_power_cycler(FakeHa(), "  ").reboot() is False
 
@@ -46,3 +47,20 @@ def test_ha_cycler_failure():
     ha.fail = True
     c = HaPowerCycler(ha, "button.panel_ssr_thermostat_reboot")
     assert c.reboot() is False
+
+
+def test_ha_cycler_cuts_switch():
+    ha = FakeHa()
+    c = HaPowerCycler(
+        ha,
+        "button.panel_ssr_thermostat_reboot",
+        power_entity="switch.panel_ssr_thermostat_power",
+    )
+    assert c.set_power(False) is True
+    assert ha.calls == [
+        (
+            "switch",
+            "turn_off",
+            {"entity_id": "switch.panel_ssr_thermostat_power"},
+        )
+    ]

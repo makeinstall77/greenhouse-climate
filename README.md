@@ -17,8 +17,10 @@
 6. Недоступность air/floor/sun/weather/записи → `degraded` / warning, tick не падает.
 7. Мониторинг (в том же loop): floor недоступен / write|hvac / воздух ниже цели — после **30 мин** непрерывного отказа шлёт в tg-notifier (`NOTIFIER_URL`), при восстановлении — «ок». Краткие обрывы связи не алертят.
 8. Датчик воздуха недоступен **≥1 ч** (`AIR_ALERT_AFTER_S`) → алерт + **autoreboot** тем же реле, что термостат.
-9. При floor/write_hvac алерте — опциональный **autoreboot** термостата через ESPHome button (knobs в HA helpers).
-10. UI: HA helpers + Lovelace card. HTTP `/v1/control` — для будущего TG-бота.
+9. При floor/write_hvac алерте — опциональный **autoreboot** термостата через ESPHome button (knobs в HA helpers). Если первый reboot пропущен из‑за cooldown/лимита, попытка **повторяется**, пока отказ длится.
+10. **Защита от перегрева** (даже если control выключен): пол **выше** `OVERHEAT_C` (по умолчанию = `FLOOR_MAX_C` / лимит термостата 35 °C) → HVAC off, уставка min, SSR питания термостата **OFF**, алерт priority 0. Пока пол снова не станет ≤ лимита, latch не снимается.
+11. Если climate недоступен **≥1 ч** (`UNAVAIL_CUT_AFTER_S`) и питание ещё ON — SSR **OFF**: зависший термостат может держать реле нагрева без облачного чтения. Если связь пропала уже при перегретом поле — cutoff сразу.
+12. UI: HA helpers + Lovelace card. HTTP `/v1/control` — для будущего TG-бота.
 
 ## API
 
@@ -117,7 +119,7 @@ Firmware: [`esphome/panel-ssr.yaml`](esphome/panel-ssr.yaml) + [`esphome/secrets
 - `input_number.greenhouse_thermostat_reboot_cooldown_min` (default 120)
 - `input_number.greenhouse_thermostat_reboot_max_per_day` (default 2)
 
-Env wiring: `REBOOT_ENTITY`, `PANEL_LINK_ENTITY`, `PANEL_LINK_AFTER_S`, `HELPER_AUTOREBOOT`, `HELPER_REBOOT_COOLDOWN`, `HELPER_REBOOT_MAX`. Пустой `REBOOT_ENTITY=` отключает press.
+Env wiring: `REBOOT_ENTITY`, `POWER_ENTITY` (SSR switch; по умолчанию = `PANEL_LINK_ENTITY`), `PANEL_LINK_ENTITY`, `PANEL_LINK_AFTER_S`, `HELPER_AUTOREBOOT`, `HELPER_REBOOT_COOLDOWN`, `HELPER_REBOOT_MAX`, `OVERHEAT_C`, `UNAVAIL_CUT_AFTER_S`. Пустой `REBOOT_ENTITY=` отключает press.
 
 ## Out of scope (for now)
 

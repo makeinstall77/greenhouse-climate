@@ -90,3 +90,9 @@ class PowerCycler(Protocol):
 
     def reboot(self) -> bool:
         """Trigger reboot pulse. Return True if the request was accepted."""
+
+    def set_power(self, on: bool) -> bool:
+        """Turn the load on or off. Return True if the request was accepted."""
+
+    def power_is_on(self) -> Optional[bool]:
+        """True/False when the power switch is known; None if unread."""

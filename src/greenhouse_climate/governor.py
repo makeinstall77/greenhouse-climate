@@ -124,6 +124,31 @@ class SetpointGovernor:
         state.likely_sun = likely_sun
         state.degraded = list(degraded)
 
+        if floor_c is not None:
+            state.last_floor_c = floor_c
+            state.last_floor_at = now
+
+        if state.safety_latched:
+            state.mode = "safety"
+            log.warning(
+                "safety latch active (%s) — skip heat/write",
+                state.safety_reason or "cut",
+            )
+            return TickResult(
+                mode="safety",
+                air_c=air_c,
+                floor_c=floor_c,
+                setpoint_c=setpoint_c,
+                desired_c=None,
+                written=False,
+                solar_guess=solar_guess,
+                falling_guess=falling_guess,
+                likely_sun=likely_sun,
+                is_day=is_day,
+                delta_c=delta_c,
+                degraded=degraded,
+            )
+
         if not state.enabled:
             state.mode = "disabled"
             return TickResult(

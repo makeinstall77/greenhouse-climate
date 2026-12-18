@@ -467,6 +467,18 @@ def test_degraded_when_air_missing():
     assert floor.writes == []
 
 
+def test_safety_latch_skips_heat_and_write():
+    gov, state, floor = _gov(air=20.0, floor=24.0, sp=24.0)
+    state.safety_latched = True
+    state.safety_reason = "overheat"
+    result = gov.tick(state, now=1_000.0)
+    assert result.mode == "safety"
+    assert result.written is False
+    assert floor.writes == []
+    assert floor.ensure_manual_calls == 0
+    assert floor.mode == "heat"
+
+
 def test_degraded_when_floor_missing():
     floor = FakeFloor(current=24.0, setpoint=24.0, fail_current=True)
     gov, state, _ = _gov(air=20.0, floor=24.0, sp=24.0, floor_dev=floor)

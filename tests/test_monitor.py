@@ -13,6 +13,8 @@ from greenhouse_climate.monitor import (
     PanelLinkMonitor,
     PanelLinkParams,
     RebootParams,
+    SafetyGuard,
+    SafetyParams,
 )
 from greenhouse_climate.state_store import ControlState
 
@@ -47,10 +49,22 @@ class FakeNotifier:
 class FakeCycler:
     calls: int = 0
     ok: bool = True
+    power_on: bool | None = True
+    power_sets: list[bool] = field(default_factory=list)
+    power_ok: bool = True
 
     def reboot(self) -> bool:
         self.calls += 1
         return self.ok
+
+    def set_power(self, on: bool) -> bool:
+        self.power_sets.append(on)
+        if self.power_ok:
+            self.power_on = on
+        return self.power_ok
+
+    def power_is_on(self) -> bool | None:
+        return self.power_on
 
 
 def _tick(
@@ -227,6 +241,129 @@ def test_autoreboot_cooldown():
     mon.evaluate(state, _tick(degraded=["floor"]), now=t0 + 3800, reboot=_reboot())
     assert cycler.calls == 1
     assert any("cooldown" in m["text"] for m in notifier.messages)
+
+
+def test_autoreboot_retries_after_cooldown_while_still_down():
+    """Skipped cooldown must not freeze the fault episode forever."""
+    mon, notifier, state, cycler = _mon()
+    t0 = 10_000.0
+    state.reboot_last_at = t0
+    state.reboot_count_day = 1
+    state.reboot_day = "1970-01-01"
+    rb = _reboot(cooldown_s=7200.0, max_per_day=2)
+    mon.evaluate(state, _tick(degraded=["floor"]), now=t0, reboot=rb)
+    mon.evaluate(state, _tick(degraded=["floor"]), now=t0 + 1800, reboot=rb)
+    assert cycler.calls == 0
+    assert any("cooldown" in m["text"] for m in notifier.messages)
+    # still down after cooldown → retry reboot without waiting for recovery
+    mon.evaluate(state, _tick(degraded=["floor"]), now=t0 + 7200, reboot=rb)
+    assert cycler.calls == 1
+    assert any(m["event"] == "floor_down_reboot_retry" for m in notifier.messages)
+
+
+def _safety(
+    *,
+    overheat_c: float = 35.0,
+    unavail_cut_after_s: float = 3600.0,
+    cycler: FakeCycler | None = None,
+) -> tuple[SafetyGuard, FakeNotifier, ControlState, FakeCycler]:
+    notifier = FakeNotifier()
+    cycler = cycler or FakeCycler()
+    guard = SafetyGuard(
+        notifier,
+        SafetyParams(
+            overheat_c=overheat_c,
+            unavail_cut_after_s=unavail_cut_after_s,
+            restore_wait_s=600.0,
+        ),
+        power_cycler=cycler,
+    )
+    return guard, notifier, ControlState(enabled=True, target_c=22.0), cycler
+
+
+def test_overheat_cuts_power_immediately():
+    guard, notifier, state, cycler = _safety()
+    guard.evaluate(state, _tick(), now=1_000.0)
+    hot = _tick()
+    hot.floor_c = 35.5
+    guard.evaluate(state, hot, now=1_090.0)
+    assert state.safety_latched is True
+    assert state.safety_reason == "overheat"
+    assert cycler.power_sets == [False]
+    assert notifier.messages[0]["priority"] == 0
+    assert "питание термостата снято" in notifier.messages[0]["text"]
+
+
+def test_floor_at_limit_does_not_cut():
+    guard, notifier, state, cycler = _safety()
+    tick = _tick()
+    tick.floor_c = 35.0
+    guard.evaluate(state, tick, now=1_000.0)
+    assert state.safety_latched is False
+    assert cycler.power_sets == []
+    assert notifier.messages == []
+
+
+def test_unavail_hour_cuts_power():
+    guard, notifier, state, cycler = _safety()
+    lost = _tick(degraded=["floor"])
+    lost.floor_c = None
+    guard.evaluate(state, lost, now=1_000.0)
+    guard.evaluate(state, lost, now=1_000.0 + 3599)
+    assert cycler.power_sets == []
+    guard.evaluate(state, lost, now=1_000.0 + 3600)
+    assert state.safety_latched is True
+    assert state.safety_reason == "unavail"
+    assert cycler.power_sets == [False]
+
+
+def test_unavail_does_not_cut_if_power_already_off():
+    cycler = FakeCycler(power_on=False)
+    guard, notifier, state, cycler = _safety(cycler=cycler)
+    lost = _tick(degraded=["floor"])
+    lost.floor_c = None
+    guard.evaluate(state, lost, now=1_000.0)
+    guard.evaluate(state, lost, now=1_000.0 + 3600)
+    assert state.safety_latched is False
+    assert cycler.power_sets == []
+
+
+def test_lost_link_after_overheat_cuts_immediately():
+    guard, notifier, state, cycler = _safety()
+    hot = _tick()
+    hot.floor_c = 36.0
+    # seed last reading without tripping this path: write last then lose link
+    state.last_floor_c = 36.0
+    lost = _tick(degraded=["floor"])
+    lost.floor_c = None
+    guard.evaluate(state, lost, now=2_000.0)
+    assert state.safety_latched is True
+    assert state.safety_reason == "overheat_lost"
+    assert cycler.power_sets == [False]
+
+
+def test_manual_restore_clears_latch_when_floor_safe():
+    guard, notifier, state, cycler = _safety()
+    hot = _tick()
+    hot.floor_c = 39.5
+    guard.evaluate(state, hot, now=1_000.0)
+    assert cycler.power_on is False
+    cycler.power_on = True
+    cool = _tick()
+    cool.floor_c = 34.0
+    guard.evaluate(state, cool, now=1_200.0)
+    assert state.safety_latched is False
+    assert any(m["event"] == "safety_clear" for m in notifier.messages)
+
+
+def test_latched_monitor_does_not_reboot():
+    mon, notifier, state, cycler = _mon()
+    state.safety_latched = True
+    t0 = 1_000.0
+    mon.evaluate(state, _tick(degraded=["floor"]), now=t0, reboot=_reboot())
+    mon.evaluate(state, _tick(degraded=["floor"]), now=t0 + 1800, reboot=_reboot())
+    assert cycler.calls == 0
+    assert notifier.messages == []
 
 
 def test_autoreboot_max_per_day():

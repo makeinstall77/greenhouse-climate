@@ -40,6 +40,17 @@ class ControlState:
     reboot_last_at: float = 0.0
     reboot_day: str = ""
     reboot_count_day: int = 0
+    # Last successful floor reading — used if climate later goes unavailable.
+    last_floor_c: Optional[float] = None
+    last_floor_at: float = 0.0
+    # Independent of alert debounce: floor climate unread.
+    safety_floor_missing_since: Optional[float] = None
+    # Hard cutoff: SSR left OFF until floor is safe / recovered.
+    safety_latched: bool = False
+    safety_reason: str = ""
+    safety_cut_at: float = 0.0
+    safety_restore_at: float = 0.0
+    safety_alert_sent: bool = False
     # Panel ESPHome link watch.
     panel_link_fault_since: Optional[float] = None
     panel_link_alert_sent: bool = False

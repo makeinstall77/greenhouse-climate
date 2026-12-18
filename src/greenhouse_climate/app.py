@@ -30,6 +30,8 @@ from greenhouse_climate.monitor import (
     PanelLinkMonitor,
     PanelLinkParams,
     RebootParams,
+    SafetyGuard,
+    SafetyParams,
 )
 from greenhouse_climate.state_store import StateStore
 
@@ -105,6 +107,7 @@ class Controller:
         self.power_cycler = make_power_cycler(
             self.ha,
             settings.reboot_entity,
+            power_entity=settings.power_entity,
             dry_run=settings.dry_run,
         )
         self.monitor = AlertMonitor(
@@ -115,6 +118,17 @@ class Controller:
                 deadband_c=settings.deadband_c,
             ),
             power_cycler=self.power_cycler,
+        )
+        self.safety = SafetyGuard(
+            notifier,
+            SafetyParams(
+                overheat_c=settings.overheat_c,
+                unavail_cut_after_s=settings.unavail_cut_after_s,
+                floor_min_c=settings.floor_min_c,
+            ),
+            power_cycler=self.power_cycler,
+            floor=self.floor,
+            dry_run=settings.dry_run,
         )
         self.panel_link = PanelLinkMonitor(
             notifier,
@@ -153,6 +167,9 @@ class Controller:
                 "reboot_last_at": st.reboot_last_at or None,
                 "reboot_count_day": st.reboot_count_day,
                 "panel_link_alert": st.panel_link_alert_sent,
+                "safety_latched": st.safety_latched,
+                "safety_reason": st.safety_reason or None,
+                "last_floor_c": st.last_floor_c,
                 "last_tick": self._last_tick,
             }
             return out
@@ -236,6 +253,11 @@ class Controller:
     def loop_once(self) -> None:
         self.sync_helpers_from_ha()
         with self._lock:
+            try:
+                # Cut power before any heat/write if the floor is unsafe.
+                self.safety.evaluate(self.store.state)
+            except Exception:
+                log.exception("safety guard failed")
             result = self.governor.tick(self.store.state)
             try:
                 self.monitor.evaluate(
